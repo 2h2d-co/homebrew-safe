@@ -49,7 +49,7 @@ module Homebrew
           odie "Already installed: #{names}. Use `brew safe-upgrade` for installed formulae."
         end
 
-        candidates = Safe::Resolver.new(args: args, config: config).resolve_formula_install(formulae)
+        candidates = Safe::Resolver.new(args: args, config: config).resolve_install(formulae, [])
         safe = candidates.select(&:safe)
         blocked = candidates.select(&:blocked_dependencies)
         too_new = candidates.reject do |candidate|

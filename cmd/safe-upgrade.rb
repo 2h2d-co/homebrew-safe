@@ -37,6 +37,8 @@ module Homebrew
           an older passing version or skip the formula. Outdated dependents are not
           upgraded unless they pass the gate themselves.
 
+          #{Safe::Help::CASK_DEPENDENCIES}
+
           After upgrading, the command lists the upgrades it skipped and why.
 
           #{Safe::Help::DATES}
@@ -134,14 +136,10 @@ module Homebrew
 
         if safe_casks.any?
           cask_upgrader = Safe::CaskUpgrader.new(runner: SystemCommand, brew_file: HOMEBREW_BREW_FILE, verbose: @verbose)
-          safe_casks.each do |candidate|
-            begin
-              cask_upgrader.upgrade!(candidate)
-              upgraded += 1
-            rescue StandardError => e
-              failures << [candidate, e]
-            end
-          end
+          result = cask_upgrader.install_or_upgrade_all(safe_casks)
+          installed += result.upgraded.count { |candidate| candidate.installed_version.nil? }
+          upgraded += result.upgraded.count(&:installed_version)
+          failures.concat(result.failures.map { |failure| [failure.candidate, failure.error] })
         end
 
         puts

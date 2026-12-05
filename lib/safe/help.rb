@@ -24,6 +24,14 @@ module Safe
       or set `HOMEBREW_GITHUB_API_TOKEN` to avoid rate limits.
     EOS
 
+    CASK_DEPENDENCIES = <<~EOS.chomp
+      A cask's `depends_on formula:` and `depends_on cask:` dependencies that are not
+      installed are installed first, at versions that pass the gate. Without a passing
+      version, the cask is skipped as blocked by dependencies. Homebrew still installs
+      a missing unpacking tool that a download needs, such as `unar`, at its current
+      version.
+    EOS
+
     AUTO_UPDATE = "Homebrew is updated first unless `HOMEBREW_NO_AUTO_UPDATE` is set."
 
     BEFORE_OPTION = "Use this cutoff instead of the configured ones, such as `7d` or `2026-01-01`."

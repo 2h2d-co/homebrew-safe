@@ -32,7 +32,9 @@ module Homebrew
           bottle requires. A missing dependency is listed as an install, and an
           outdated one as an upgrade, when it has a passing version that meets the
           requirement, even when it is not named. Otherwise the command uses an older
-          passing version or reports the formula as blocked by dependencies.
+          passing version or reports the formula as blocked by dependencies. A cask's
+          missing `depends_on formula:` and `depends_on cask:` dependencies are listed
+          as installs the same way, at any passing version.
 
           By default, only passing upgrades are listed. Use `--verbose` or `--json` to
           also see skipped upgrades: too new, date unknown, no cutoff configured,

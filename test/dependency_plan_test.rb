@@ -249,15 +249,88 @@ class DependencyPlanTest < Minitest::Test
     assert_equal ["libssh2 >= 1.11.1_7 (not installed, install too new)"], curl.blocked_dependencies
   end
 
-  def test_ignores_casks_and_unsafe_formulae
-    cask = Candidate.new(item: Item.new("firefox"), type: :cask, safe: true)
+  def test_ignores_unsafe_candidates
     too_new = formula("jq", installed: "1.7", target: nil, latest: "1.8", safe: false)
+    too_new_cask = cask("firefox", installed: "140.0", target: nil, latest: "141.0", safe: false)
 
-    plan(requirements: {}, failures: { "firefox" => "unexpected", "jq" => "unexpected" }).apply([cask, too_new])
+    plan(requirements: {}, failures: { "firefox" => "unexpected", "jq" => "unexpected" }).apply([too_new, too_new_cask])
 
-    assert cask.safe
-    assert_nil cask.blocked_dependencies
     assert_nil too_new.blocked_dependencies
+    assert_nil too_new_cask.blocked_dependencies
+  end
+
+  def test_installs_a_missing_formula_dependency_of_a_cask_first
+    displaycal = cask("displaycal", installed: nil, target: "3.9.17")
+    argyll = formula("argyll-cms", installed: nil, target: "3.4.1")
+    requirements = { ["displaycal", "3.9.17"] => [any_version("argyll-cms")] }
+
+    result = plan(requirements:, dependencies: { [:formula, "argyll-cms"] => argyll }).apply([displaycal])
+
+    assert_equal [argyll, displaycal], result
+    assert displaycal.safe
+    assert_equal %w[displaycal], argyll.required_by
+  end
+
+  def test_any_version_requirement_accepts_an_older_safe_dependency_target
+    displaycal = cask("displaycal", installed: nil, target: "3.9.17")
+    argyll = formula("argyll-cms", installed: nil, target: "3.4.0", latest: "3.4.1")
+    requirements = { ["displaycal", "3.9.17"] => [any_version("argyll-cms")] }
+
+    plan(requirements:, dependencies: { [:formula, "argyll-cms"] => argyll }).apply([displaycal])
+
+    assert displaycal.safe
+  end
+
+  def test_installs_a_missing_cask_dependency_and_its_formula_dependency_before_the_cask
+    distroav = cask("distroav", installed: nil, target: "6.1.1")
+    libndi = cask("libndi", installed: nil, target: "6.2.0")
+    zstd = formula("zstd", installed: nil, target: "1.5.7")
+    requirements = {
+      ["distroav", "6.1.1"] => [any_version("libndi", type: :cask)],
+      ["libndi", "6.2.0"] => [any_version("zstd")],
+    }
+    dependencies = { [:cask, "libndi"] => libndi, [:formula, "zstd"] => zstd }
+
+    result = plan(requirements:, dependencies:).apply([distroav])
+
+    assert_equal [libndi, zstd, distroav], result
+    assert [distroav, libndi, zstd].all?(&:safe)
+    assert_equal %w[distroav], libndi.required_by
+    assert_equal %w[libndi], zstd.required_by
+  end
+
+  def test_blocks_a_cask_whose_cask_dependency_is_too_new_without_installing_it
+    distroav = cask("distroav", installed: nil, target: "6.1.1")
+    libndi = cask("libndi", installed: nil, target: nil, latest: "6.2.0", safe: false)
+    requirements = { ["distroav", "6.1.1"] => [any_version("libndi", type: :cask)] }
+
+    result = plan(requirements:, dependencies: { [:cask, "libndi"] => libndi }).apply([distroav])
+
+    assert_equal [distroav], result
+    refute distroav.safe
+    assert_equal ["cask libndi (not installed, install too new)"], distroav.blocked_dependencies
+  end
+
+  def test_blocks_a_cask_whose_dependency_check_fails
+    app = cask("example", installed: "1.0", target: "1.1")
+
+    plan(requirements: {}, failures: { "example" => "cannot read `depends_on formula:`" }).apply([app])
+
+    refute app.safe
+    assert_equal ["dependency check failed: cannot read `depends_on formula:`"], app.blocked_dependencies
+  end
+
+  def test_a_cask_does_not_satisfy_a_formula_dependency_with_the_same_name
+    wireshark_app = cask("wireshark", installed: nil, target: "4.6.2")
+    wireshark = formula("wireshark", installed: nil, target: "4.6.2")
+    requirements = { ["wireshark", "4.6.2"] => [any_version("wireshark")] }
+    lookups = []
+
+    result = plan(requirements:, dependencies: { [:formula, "wireshark"] => wireshark }, lookups:).apply([wireshark_app])
+
+    assert_equal [wireshark, wireshark_app], result
+    assert_equal %w[wireshark], lookups
+    assert_equal %w[wireshark], wireshark.required_by
   end
 
   private
@@ -275,8 +348,18 @@ class DependencyPlanTest < Minitest::Test
     )
   end
 
+  def cask(name, installed:, target:, latest: target, safe: true)
+    candidate = formula(name, installed:, target:, latest:, safe:)
+    candidate.type = :cask
+    candidate
+  end
+
   def requirement(name, minimum, installed: nil)
     Requirement.new(name: name, minimum_version: minimum, installed_version: installed)
+  end
+
+  def any_version(name, type: :formula)
+    Requirement.new(name: name, type: type, any_version: true)
   end
 
   def plan(requirements:, older_targets: {}, failures: {}, dependencies: {}, lookups: [])
@@ -292,7 +375,7 @@ class DependencyPlanTest < Minitest::Test
       version_satisfies: ->(target, minimum) { Gem::Version.new(target.tr("_", ".")) >= Gem::Version.new(minimum.tr("_", ".")) },
       dependency_candidate: lambda { |requirement|
         lookups << requirement.name
-        dependencies[requirement.name]
+        dependencies[[requirement.type || :formula, requirement.name]] || dependencies[requirement.name]
       },
     )
   end

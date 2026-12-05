@@ -4,7 +4,9 @@ require "fileutils"
 require "pathname"
 require "prism"
 require "securerandom"
+require_relative "cask_dependencies"
 require_relative "cask_receipt"
+require_relative "install_queue"
 
 module Safe
   class CaskUpgrader
@@ -96,22 +98,32 @@ module Safe
     end
     private_class_method :lock_available?
 
+    # dependency_checker: ->(candidate) { names of the formulae and casks Homebrew would install with it }.
     def initialize(runner:, brew_file:, tap_directory: nil, installed_versions: nil, receipt_updater: nil,
-                   verbose: false)
+                   dependency_checker: nil, verbose: false)
       @runner = runner
       @verbose = verbose
       @brew_file = brew_file
       @tap_directory = Pathname(tap_directory || HOMEBREW_TAP_DIRECTORY)
       @installed_versions = installed_versions || method(:default_installed_versions)
       @receipt_updater = receipt_updater || method(:default_receipt_update)
+      @dependency_checker = dependency_checker || method(:default_unsatisfied_dependencies)
+    end
+
+    # Installs candidates without an installed version and upgrades the others.
+    # A cask waits until the other candidates it depends on are in place.
+    def install_or_upgrade_all(candidates)
+      Safe::InstallQueue.run(candidates) do |candidate|
+        candidate.installed_version ? upgrade!(candidate) : install!(candidate)
+      end
     end
 
     def upgrade!(candidate)
-      with_temporary_tap(candidate) do |cask_ref, tap_name|
-        run_brew("upgrade", *verbose_args, "--cask", cask_ref, print_stdout: true)
-        verify_target_installed!(candidate)
-        retarget_receipt(candidate, from_tap: tap_name)
-      end
+      install_target!(candidate, operation: "upgrade")
+    end
+
+    def install!(candidate)
+      install_target!(candidate, operation: "install")
     end
 
     # Writes the candidate's cask file to a temporary tap and trusts the tap for the
@@ -208,6 +220,33 @@ module Safe
 
     private
 
+    # Homebrew would install a missing dependency from current metadata, so the cask
+    # waits until the plan has installed every dependency at a version that passed.
+    def install_target!(candidate, operation:)
+      dependencies = @dependency_checker.call(candidate).map(&:to_s).uniq
+      if dependencies.any?
+        raise Safe::InstallQueue::UnsatisfiedDependenciesError.new(candidate, dependencies, operation:)
+      end
+
+      with_temporary_tap(candidate) do |cask_ref, tap_name|
+        run_brew(operation, *verbose_args, *dependency_args(candidate, operation), "--cask", cask_ref,
+                 print_stdout: true)
+        verify_target_installed!(candidate, operation:)
+        retarget_receipt(candidate, from_tap: tap_name)
+      end
+    end
+
+    def default_unsatisfied_dependencies(candidate)
+      Safe::CaskDependencies.unsatisfied(candidate.upgrade_source_content.to_s).map(&:name)
+    rescue Safe::CaskDependencies::UnsupportedDependencyError => e
+      raise Safe::CaskDependencies::UnsupportedDependencyError, "#{candidate.item.full_name}: #{e.message}"
+    end
+
+    # A cask the plan installs as a dependency is recorded as one, as formulae are.
+    def dependency_args(candidate, operation)
+      operation == "install" && candidate.required_by ? ["--as-dependency"] : []
+    end
+
     def temporary_tap_content(candidate)
       self.class.remove_official_tap_only_calls(candidate.upgrade_source_content)
     rescue UnsupportedCaskSourceError => e
@@ -258,14 +297,15 @@ module Safe
       @runner.run!(@brew_file, args: args, env: BREW_ENV, print_stdout: print_stdout, print_stderr: true)
     end
 
-    def verify_target_installed!(candidate)
+    def verify_target_installed!(candidate, operation:)
       target_version = (candidate.target_version || candidate.latest_version).to_s
       installed_versions = @installed_versions.call(candidate).compact.map(&:to_s)
       return if installed_versions.include?(target_version)
 
       installed = installed_versions.empty? ? "none" : installed_versions.join(", ")
       raise UpgradeVerificationError,
-            "#{candidate.item.full_name}: expected #{target_version} after upgrade, but installed version is #{installed}"
+            "#{candidate.item.full_name}: expected #{target_version} after #{operation}, " \
+            "but installed version is #{installed}"
     end
 
     def default_installed_versions(candidate)

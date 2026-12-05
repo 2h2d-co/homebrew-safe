@@ -16,6 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   file that first carried that version. Cask upgrades installed that first file, which can be
   years old and use cask settings that Homebrew has deprecated or removed. The version's release
   date is still the date of that first file.
+- Gate the dependencies of casks in `brew safe-upgrade`. When a cask declared a
+  `depends_on formula:` or `depends_on cask:` dependency that was not installed, Homebrew installed
+  it at its newest version, past the release-age gate. Such dependencies are now installed first,
+  at versions that pass the gate, and casks the plan installs are marked as dependencies. Without
+  a passing version, the cask is skipped as blocked by dependencies. `brew safe-outdated` lists
+  them as installs.
 
 ## [0.3.0] - 2026-11-10
 

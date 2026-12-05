@@ -26,6 +26,12 @@
 #:  an older passing version or skip the formula. Outdated dependents are not
 #:  upgraded unless they pass the gate themselves.
 #:
+#:  A cask's `depends_on formula:` and `depends_on cask:` dependencies that are not
+#:  installed are installed first, at versions that pass the gate. Without a passing
+#:  version, the cask is skipped as blocked by dependencies. Homebrew still installs
+#:  a missing unpacking tool that a download needs, such as `unar`, at its current
+#:  version.
+#:
 #:  After upgrading, the command lists the upgrades it skipped and why.
 #:
 #:  A formula's date is when its bottle was published to GHCR. A cask's date is

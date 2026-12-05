@@ -9,6 +9,7 @@ require_relative "version_info"
 require_relative "formula_history"
 require_relative "dependency_plan"
 require_relative "formula_dependencies"
+require_relative "cask_dependencies"
 
 module Safe
   class Resolver
@@ -29,15 +30,16 @@ module Safe
     end
 
     # Returns Array[Candidate]. Missing or outdated dependencies with safe targets
-    # are added as install or upgrade candidates. Formula upgrades whose dependencies
-    # no planned candidate satisfies fall back to older safe targets or are marked blocked.
+    # are added as install or upgrade candidates. Upgrades whose dependencies no
+    # planned candidate satisfies fall back to older safe formula targets or are
+    # marked blocked.
     def resolve
       apply_dependency_plan(resolve_candidates)
     end
 
-    # Like resolve, for formulae that are not installed.
-    def resolve_formula_install(formulae)
-      apply_dependency_plan(resolve_formulae(formulae, mode: :install))
+    # Like resolve, for formulae and casks that are not installed.
+    def resolve_install(formulae, casks)
+      apply_dependency_plan(resolve_formulae(formulae, mode: :install) + resolve_casks(casks, mode: :install))
     end
 
     private
@@ -63,30 +65,48 @@ module Safe
     end
 
     def apply_dependency_plan(candidates)
-      return candidates unless candidates.any? { |candidate| candidate.type == :formula && candidate.safe }
+      return candidates unless candidates.any?(&:safe)
 
       Safe::DependencyPlan.new(
-        requirements_for: lambda { |candidate|
-          Safe::FormulaDependencies.unsatisfied(
-            Safe::FormulaDependencies.target_formula(candidate, history: @formula_history),
-          )
-        },
+        requirements_for: method(:requirements_for),
         next_target: method(:next_intermediate_target),
         version_satisfies: ->(target, minimum) { PkgVersion.parse(target) >= PkgVersion.parse(minimum) },
         dependency_candidate: method(:dependency_candidate),
       ).apply(candidates)
     end
 
+    # A formula target's runtime dependencies come from its bottle. A cask target's come
+    # from the `depends_on` stanzas of the cask file that would be installed.
+    def requirements_for(candidate)
+      if candidate.type == :cask
+        content = candidate.upgrade_source_content.to_s
+        raise "the cask file of #{candidate.item.full_name} #{candidate.target_version} is unknown" if content.empty?
+
+        return Safe::CaskDependencies.unsatisfied(content)
+      end
+
+      Safe::FormulaDependencies.unsatisfied(Safe::FormulaDependencies.target_formula(candidate, history: @formula_history))
+    end
+
     # An install candidate for a missing dependency, or an upgrade candidate for an
-    # outdated, unpinned one. Nil when the installed dependency has no upgrade.
+    # outdated, unpinned formula. Nil when the installed dependency has no upgrade.
     def dependency_candidate(requirement)
+      if requirement.type == :cask
+        require "cask/cask_loader"
+
+        return resolve_casks([Cask::CaskLoader.load(requirement.name)], mode: :install).first
+      end
+
       formula = Formulary.factory(requirement.name)
       mode = formula.any_version_installed? ? :upgrade : :install
       resolve_formulae([formula], mode:).first
     end
 
     # Walks safe intermediate versions newest first, continuing from the candidate's current target.
+    # A cask has no fallback: an older cask version rarely has fewer dependencies.
     def next_intermediate_target(candidate)
+      return nil if candidate.type == :cask
+
       targets = @intermediate_targets[candidate] ||= @formula_history.safe_intermediates(
         formula: candidate.item,
         installed_versions: installed_versions(candidate.installed_version),
@@ -161,7 +181,7 @@ module Safe
       end
     end
 
-    def resolve_casks(casks = nil)
+    def resolve_casks(casks = nil, mode: :upgrade)
       require "cask/caskroom"
 
       casks ||= if @args.named.present? && @args.cask?
@@ -170,18 +190,12 @@ module Safe
         Cask::Caskroom.casks
       end
 
-      greedy = @args.greedy?
-      greedy_latest = @args.respond_to?(:greedy_latest?) ? @args.greedy_latest? : false
-      greedy_auto_updates = @args.respond_to?(:greedy_auto_updates?) ? @args.greedy_auto_updates? : false
-
       results = []
       seen = Set.new
       history = Safe::CaskHistory.new
-      outdated = casks.select { |c|
-        c.outdated?(greedy: greedy, greedy_latest: greedy_latest, greedy_auto_updates: greedy_auto_updates)
-      }
+      selected = mode == :upgrade ? outdated_casks(casks) : casks
 
-      outdated.each do |c|
+      selected.each do |c|
         if history.rate_limited?
           Homebrew.opoo "GitHub API rate limited. Authenticate with `gh auth login` or set HOMEBREW_GITHUB_API_TOKEN to continue cask date lookups."
           break
@@ -189,7 +203,7 @@ module Safe
 
         seen << c
 
-        installed_version = c.installed_version.to_s
+        installed_version = c.installed_version.to_s if mode == :upgrade
         latest_version = c.version.to_s
 
         cli_before = @args.before
@@ -203,7 +217,7 @@ module Safe
 
         resolution = history.resolve(
           cask: c,
-          installed_versions: [installed_version],
+          installed_versions: [installed_version].compact,
           latest_version: latest_version,
           cutoff: cutoff,
         )
@@ -236,11 +250,11 @@ module Safe
 
       # Collect remaining casks after rate limit as date_unknown
       if history.rate_limited?
-        outdated.reject { |c| seen.include?(c) }.each do |c|
+        selected.reject { |c| seen.include?(c) }.each do |c|
           results << Candidate.new(
             item: c,
             type: :cask,
-            installed_version: c.installed_version.to_s,
+            installed_version: (c.installed_version.to_s if mode == :upgrade),
             target_version: nil,
             latest_version: c.version.to_s,
             target_publication_date: nil,
@@ -258,6 +272,16 @@ module Safe
       end
 
       results
+    end
+
+    def outdated_casks(casks)
+      greedy = @args.respond_to?(:greedy?) ? @args.greedy? : false
+      greedy_latest = @args.respond_to?(:greedy_latest?) ? @args.greedy_latest? : false
+      greedy_auto_updates = @args.respond_to?(:greedy_auto_updates?) ? @args.greedy_auto_updates? : false
+
+      casks.select do |c|
+        c.outdated?(greedy: greedy, greedy_latest: greedy_latest, greedy_auto_updates: greedy_auto_updates)
+      end
     end
 
     def installed_versions(installed_version)

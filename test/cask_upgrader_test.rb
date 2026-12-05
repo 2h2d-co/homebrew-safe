@@ -8,6 +8,9 @@ require "safe/cask_upgrader"
 class CaskUpgraderTest < Minitest::Test
   Candidate = Struct.new(
     :item,
+    :type,
+    :installed_version,
+    :required_by,
     :target_version,
     :latest_version,
     :upgrade_source_path,
@@ -15,26 +18,28 @@ class CaskUpgraderTest < Minitest::Test
     :upgrade_commit_sha,
     keyword_init: true,
   )
-  Item = Struct.new(:full_name, :tap)
+  Item = Struct.new(:full_name, :tap, :token)
   FakeTap = Struct.new(:name, :path)
 
   class FakeRunner
     attr_reader :calls, :observed_cask_content
     attr_writer :tap_directory
 
-    def initialize(fail_on: nil)
+    def initialize(fail_on: nil, &on_command)
       @calls = []
       @fail_on = fail_on
+      @on_command = on_command
     end
 
     def run!(executable, args:, env:, print_stdout:, print_stderr:)
       raise "Command errors must remain visible" unless print_stderr
 
       command = args.first
-      raise "Upgrade output must remain visible" if command == "upgrade" && !print_stdout
+      raise "#{command} output must remain visible" if %w[install upgrade].include?(command) && !print_stdout
 
       @calls << [env, executable, *args]
-      @observed_cask_content = cask_file(args.last).read if command == "upgrade"
+      @observed_cask_content = cask_file(args.last).read if %w[install upgrade].include?(command)
+      @on_command&.call(command, args)
       raise "#{command} failed" if command == @fail_on
     end
 
@@ -51,13 +56,26 @@ class CaskUpgraderTest < Minitest::Test
 
   NGROK_CASK = "cask \"ngrok\" do\nend\n"
 
-  def candidate(content: NGROK_CASK)
+  def candidate(content: NGROK_CASK, installed: "3.39.9")
     Candidate.new(
-      item: Item.new("ngrok"),
+      item: Item.new("ngrok", nil, "ngrok"),
+      type: :cask,
+      installed_version: installed,
       target_version: "3.39.10",
       latest_version: "3.39.11",
       upgrade_source_path: "Casks/n/ngrok.rb",
       upgrade_source_content: content,
+    )
+  end
+
+  def cask_candidate(token, version)
+    Candidate.new(
+      item: Item.new(token, nil, token),
+      type: :cask,
+      target_version: version,
+      latest_version: version,
+      upgrade_source_path: "Casks/#{token[0]}/#{token}.rb",
+      upgrade_source_content: "cask \"#{token}\" do\nend\n",
     )
   end
 
@@ -68,7 +86,8 @@ class CaskUpgraderTest < Minitest::Test
     end
   end
 
-  def upgrader(runner, dir, installed: "3.39.10", verbose: false, receipt_updater: recording_receipt_updater(runner))
+  def upgrader(runner, dir, installed: "3.39.10", verbose: false, receipt_updater: recording_receipt_updater(runner),
+               dependency_checker: nil)
     runner.tap_directory = dir if runner.respond_to?(:tap_directory=)
     Safe::CaskUpgrader.new(
       runner: runner,
@@ -76,6 +95,7 @@ class CaskUpgraderTest < Minitest::Test
       tap_directory: Pathname(dir),
       installed_versions: ->(_candidate) { [installed] },
       receipt_updater: receipt_updater,
+      dependency_checker: dependency_checker,
       verbose: verbose,
     )
   end
@@ -301,13 +321,121 @@ class CaskUpgraderTest < Minitest::Test
     Dir.mktmpdir do |dir|
       runner = FakeRunner.new
 
-      error = assert_raises(Safe::CaskUpgrader::UnsupportedCaskSourceError) do
+      error = assert_raises(Safe::CaskDependencies::UnsupportedDependencyError) do
         upgrader(runner, dir).upgrade!(candidate(content: "cask \"ngrok\" do\n"))
       end
-
       assert_match "ngrok: cannot parse cask source", error.message
+
+      error = assert_raises(Safe::CaskUpgrader::UnsupportedCaskSourceError) do
+        upgrader(runner, dir, dependency_checker: ->(_candidate) { [] }).upgrade!(candidate(content: "cask \"ngrok\" do\n"))
+      end
+      assert_match "ngrok: cannot parse cask source", error.message
+
       assert_empty runner.calls
       assert_empty Dir.glob(File.join(dir, "2h2d-co", "homebrew-safe-temp-*"))
+    end
+  end
+
+  def test_install_installs_the_temporary_tap_file_by_name_and_retargets_the_receipt
+    Dir.mktmpdir do |dir|
+      runner = FakeRunner.new
+      upgrader(runner, dir).install!(candidate(installed: nil))
+
+      trust, install, receipt, untrust = runner.commands
+      tap_name = trust.last
+      assert_equal ["install", "--cask", "#{tap_name}/ngrok"], install
+      assert_equal ["retarget-receipt", "ngrok", tap_name], receipt
+      assert_equal ["untrust", "--tap", tap_name], untrust
+      assert_equal NGROK_CASK, runner.observed_cask_content
+      assert_empty Dir.glob(File.join(dir, "2h2d-co", "homebrew-safe-temp-*"))
+    end
+  end
+
+  def test_install_records_a_cask_the_plan_added_as_a_dependency
+    Dir.mktmpdir do |dir|
+      runner = FakeRunner.new
+      dependency = candidate(installed: nil)
+      dependency.required_by = ["distroav"]
+
+      upgrader(runner, dir).install!(dependency)
+
+      install = runner.commands.find { |args| args.first == "install" }
+      assert_equal %w[install --as-dependency --cask], install.first(3)
+    end
+  end
+
+  def test_install_refuses_to_run_while_a_dependency_is_missing
+    Dir.mktmpdir do |dir|
+      runner = FakeRunner.new
+
+      error = assert_raises(Safe::InstallQueue::UnsatisfiedDependenciesError) do
+        upgrader(runner, dir, dependency_checker: ->(_candidate) { ["argyll-cms"] }).install!(candidate(installed: nil))
+      end
+
+      assert_equal ["argyll-cms"], error.dependencies
+      assert_match "cannot safely install ngrok at 3.39.10", error.message
+      assert_empty runner.calls
+      assert_empty Dir.glob(File.join(dir, "2h2d-co", "homebrew-safe-temp-*"))
+    end
+  end
+
+  def test_default_dependency_check_reads_the_cask_file
+    Dir.mktmpdir do |dir|
+      runner = FakeRunner.new
+      content = <<~RUBY
+        cask "ngrok" do
+          helper = "libndi"
+          depends_on cask: helper
+        end
+      RUBY
+
+      error = assert_raises(Safe::CaskDependencies::UnsupportedDependencyError) do
+        upgrader(runner, dir).install!(candidate(content: content, installed: nil))
+      end
+
+      assert_equal "ngrok: cannot read `depends_on cask:`; it is not a string or an array of strings", error.message
+      assert_empty runner.calls
+    end
+  end
+
+  def test_install_or_upgrade_all_installs_a_cask_dependency_before_its_dependent
+    Dir.mktmpdir do |dir|
+      installed = []
+      runner = FakeRunner.new do |command, args|
+        installed << args.last.split("/").last if command == "install"
+      end
+      dependency_checker = lambda do |candidate|
+        candidate.item.full_name == "distroav" && !installed.include?("libndi") ? ["libndi"] : []
+      end
+      distroav = cask_candidate("distroav", "6.1.1")
+      libndi = cask_candidate("libndi", "6.2.0")
+      libndi.required_by = ["distroav"]
+      upgrader = upgrader(runner, dir, dependency_checker:)
+      upgrader.instance_variable_set(:@installed_versions, ->(candidate) { [candidate.target_version] })
+
+      result = upgrader.install_or_upgrade_all([distroav, libndi])
+
+      assert_empty result.failures
+      assert_equal %w[libndi distroav], installed
+      assert_equal %w[libndi distroav], result.upgraded.map { |candidate| candidate.item.full_name }
+    end
+  end
+
+  def test_install_or_upgrade_all_fails_a_cask_whose_dependency_failed
+    Dir.mktmpdir do |dir|
+      runner = FakeRunner.new do |command, args|
+        raise "download failed" if command == "install" && args.last.end_with?("/libndi")
+      end
+      dependency_checker = ->(candidate) { candidate.item.full_name == "distroav" ? ["libndi"] : [] }
+      distroav = cask_candidate("distroav", "6.1.1")
+      libndi = cask_candidate("libndi", "6.2.0")
+
+      result = upgrader(runner, dir, dependency_checker:).install_or_upgrade_all([distroav, libndi])
+
+      assert_empty result.upgraded
+      assert_equal %w[libndi distroav], result.failures.map { |failure| failure.candidate.item.full_name }
+      assert_instance_of Safe::InstallQueue::UnsatisfiedDependenciesError, result.failures.last.error
+      assert_equal 1, runner.commands.count { |args| args.first == "install" }
     end
   end
 
