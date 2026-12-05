@@ -1,27 +1,13 @@
 # frozen_string_literal: true
 
 require "fileutils"
-require "set"
 
 require_relative "formula_history"
 require_relative "formula_dependencies"
+require_relative "install_queue"
 
 module Safe
   class HomebrewCoreFormulaUpgrader
-    Failure = Struct.new(:candidate, :error, keyword_init: true)
-    Result = Struct.new(:upgraded, :failures, keyword_init: true)
-
-    class UnsatisfiedDependenciesError < RuntimeError
-      attr_reader :dependencies
-
-      def initialize(candidate, dependencies, operation:)
-        @dependencies = dependencies
-        target_version = candidate.target_version || candidate.latest_version
-        super "cannot safely #{operation} #{candidate.item.full_name} at #{target_version}: " \
-              "required dependencies are not satisfied: #{dependencies.join(", ")}"
-      end
-    end
-
     class UpgradeVerificationError < RuntimeError; end
 
     # formula_file_installer: ->(formula_path, installed_on_request:) { installs the formula file }.
@@ -40,45 +26,9 @@ module Safe
     # Installs candidates without an installed version and upgrades the others.
     # A candidate waits until the other candidates it depends on are in place.
     def install_or_upgrade_all(candidates)
-      pending = candidates.dup
-      upgraded = []
-      failures = []
-
-      until pending.empty?
-        pending_names = candidate_names(pending)
-        deferred = []
-        made_progress = false
-
-        pending.each do |candidate|
-          begin
-            candidate.installed_version ? upgrade!(candidate) : install!(candidate)
-            upgraded << candidate
-            made_progress = true
-          rescue UnsatisfiedDependenciesError => e
-            failure = Failure.new(candidate: candidate, error: e)
-            if e.dependencies.all? { |dependency| pending_names.include?(dependency) }
-              deferred << failure
-            else
-              failures << failure
-              made_progress = true
-            end
-          rescue StandardError => e
-            failures << Failure.new(candidate: candidate, error: e)
-            made_progress = true
-          end
-        end
-
-        break if deferred.empty?
-
-        unless made_progress
-          failures.concat(deferred)
-          break
-        end
-
-        pending = deferred.map(&:candidate)
+      Safe::InstallQueue.run(candidates) do |candidate|
+        candidate.installed_version ? upgrade!(candidate) : install!(candidate)
       end
-
-      Result.new(upgraded: upgraded, failures: failures)
     end
 
     def upgrade!(candidate)
@@ -157,7 +107,7 @@ module Safe
       dependencies = @dependency_checker.call(candidate, formula_path).map(&:to_s).uniq
       return if dependencies.empty?
 
-      raise UnsatisfiedDependenciesError.new(candidate, dependencies, operation:)
+      raise Safe::InstallQueue::UnsatisfiedDependenciesError.new(candidate, dependencies, operation:)
     end
 
     def default_unsatisfied_dependencies(candidate, formula_path)
@@ -194,13 +144,6 @@ module Safe
 
         constant = Object.const_get(constant_name)
         constant.clear_cache if constant.respond_to?(:clear_cache)
-      end
-    end
-
-    def candidate_names(candidates)
-      candidates.each_with_object(Set.new) do |candidate, names|
-        names << candidate.item.full_name.to_s
-        names << candidate.item.name.to_s if candidate.item.respond_to?(:name)
       end
     end
 

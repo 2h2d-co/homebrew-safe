@@ -276,7 +276,7 @@ class HomebrewCoreFormulaUpgraderTest < Minitest::Test
 
     assert_empty result.upgraded
     assert_equal 1, result.failures.size
-    assert_instance_of Safe::HomebrewCoreFormulaUpgrader::UnsatisfiedDependenciesError,
+    assert_instance_of Safe::InstallQueue::UnsatisfiedDependenciesError,
                        result.failures.first.error
     assert_empty runner.calls
   end
