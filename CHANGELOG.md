@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   package names as arguments since then, so every cask upgrade failed with "Invalid cask name."
   The command now selects the cask file in its temporary tap by the tap-qualified name, such as
   `2h2d-co/safe-temp-<id>/ngrok`.
+- Install the newest Homebrew cask file of the selected cask version when its checksums match the
+  file that first carried that version. Cask upgrades installed that first file, which can be
+  years old and use cask settings that Homebrew has deprecated or removed. The version's release
+  date is still the date of that first file.
 
 ## [0.3.0] - 2026-11-10
 

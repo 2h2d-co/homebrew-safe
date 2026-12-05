@@ -8,6 +8,9 @@ class CaskHistoryTest < Minitest::Test
   FakeTap = Struct.new(:remote_repository)
   FakeCask = Struct.new(:tap, :ruby_source_path)
 
+  CHECKSUM_A = "6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
+  CHECKSUM_B = "01172f37db8543edb102e5cb5c64101c9f4686630804d49b419aa07b23a69996"
+
   def test_selects_latest_safe_intermediate_version_by_version_introduction_date
     commits = [
       commit("sha-4", "2026-05-26T22:48:11Z"),
@@ -111,7 +114,71 @@ class CaskHistoryTest < Minitest::Test
     assert_equal "3.39.2,6mp4z58YGV3,a", resolution.target_ref.version
   end
 
+  def test_installs_the_newest_file_of_a_version_whose_checksum_matches_the_oldest
+    commits = [
+      commit("sha-3-migrated", "2026-05-21T17:21:02Z"),
+      commit("sha-3", "2026-05-15T16:55:56Z"),
+      commit("sha-2", "2026-04-28T17:06:25Z"),
+    ]
+    contents = {
+      "sha-3-migrated" => cask_content("3.0", sha256: CHECKSUM_A, url_options: ""),
+      "sha-3" => cask_content("3.0", sha256: CHECKSUM_A.upcase, url_options: ", verified: \"example.com/\""),
+      "sha-2" => cask_content("2.0", sha256: CHECKSUM_B),
+    }
+
+    target = resolve_target(commits, contents)
+
+    assert_equal "3.0", target.version
+    assert_equal "2026-05-15T16:55:56Z", target.publication_date
+    assert_equal "sha-3-migrated", target.commit_sha
+    assert_equal contents["sha-3-migrated"], target.content
+  end
+
+  def test_keeps_the_oldest_file_of_a_version_when_a_later_file_changes_the_checksum
+    commits = [
+      commit("sha-3-rereleased", "2026-05-21T17:21:02Z"),
+      commit("sha-3", "2026-05-15T16:55:56Z"),
+      commit("sha-2", "2026-04-28T17:06:25Z"),
+    ]
+    contents = {
+      "sha-3-rereleased" => cask_content("3.0", sha256: CHECKSUM_B),
+      "sha-3" => cask_content("3.0", sha256: CHECKSUM_A),
+      "sha-2" => cask_content("2.0", sha256: CHECKSUM_B),
+    }
+
+    target = resolve_target(commits, contents)
+
+    assert_equal "2026-05-15T16:55:56Z", target.publication_date
+    assert_equal "sha-3", target.commit_sha
+    assert_equal contents["sha-3"], target.content
+  end
+
+  def test_keeps_the_oldest_file_of_a_version_without_checksums
+    commits = [
+      commit("sha-3-edit", "2026-05-21T17:21:02Z"),
+      commit("sha-3", "2026-05-15T16:55:56Z"),
+    ]
+    contents = {
+      "sha-3-edit" => cask_content("3.0", sha256: ":no_check", url_options: ""),
+      "sha-3" => cask_content("3.0", sha256: ":no_check"),
+    }
+
+    target = resolve_target(commits, contents)
+
+    assert_equal "sha-3", target.commit_sha
+    assert_equal contents["sha-3"], target.content
+  end
+
   private
+
+  def resolve_target(commits, contents)
+    history(commits, contents).resolve(
+      cask: fake_cask,
+      installed_versions: [],
+      latest_version: "3.0",
+      cutoff: Time.parse("2026-06-01T00:00:00Z"),
+    ).target_ref
+  end
 
   def fake_cask
     FakeCask.new(FakeTap.new("Homebrew/homebrew-cask"), "Casks/n/ngrok.rb")
@@ -143,11 +210,13 @@ class CaskHistoryTest < Minitest::Test
     }
   end
 
-  def cask_content(version)
+  def cask_content(version, sha256: '"abc123"', url_options: nil)
+    sha256 = %("#{sha256}") if sha256.match?(/\A\h+\z/)
+    url = url_options.nil? ? "" : %(\n  url "https://example.com/ngrok-\#{version}.zip"#{url_options})
     <<~RUBY
       cask "ngrok" do
         version "#{version}"
-        sha256 "abc123"
+        sha256 #{sha256}#{url}
       end
     RUBY
   end

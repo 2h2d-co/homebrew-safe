@@ -62,10 +62,11 @@ module Safe
       !repo.empty? && !source_path.empty?
     end
 
+    # Yields one VersionRef per version, newest first.
     def each_version_group(cask)
       repo = cask.tap.remote_repository.to_s
       path = cask.ruby_source_path.to_s
-      current_ref = nil
+      group = []
 
       each_verified_commit(repo: repo, path: path) do |commit|
         sha = commit["sha"] || commit[:sha]
@@ -86,19 +87,39 @@ module Safe
           content: content,
         )
 
-        if current_ref.nil?
-          current_ref = ref
-        elsif ref.version == current_ref.version
-          current_ref = ref
+        if group.empty? || ref.version == group.first.version
+          group << ref
         else
-          result = yield current_ref
+          result = yield version_ref(group)
           return if result == :stop
 
-          current_ref = ref
+          group = [ref]
         end
       end
 
-      yield current_ref if current_ref
+      yield version_ref(group) unless group.empty?
+    end
+
+    # Dates a version by the oldest verified commit that carries it. The cask file is the
+    # newest verified one of that version whose checksums match that commit's, so later
+    # fixes to the file, such as DSL migrations, are installed but the artifact is the
+    # one that aged. Without checksums, as with `sha256 :no_check`, the oldest file is used.
+    def version_ref(group)
+      oldest = group.last
+      oldest_checksums = checksums(oldest.content)
+      file = group.find { |ref| !oldest_checksums.empty? && checksums(ref.content) == oldest_checksums } || oldest
+
+      VersionRef.new(
+        version: oldest.version,
+        commit_sha: file.commit_sha,
+        path: file.path,
+        publication_date: oldest.publication_date,
+        content: file.content,
+      )
+    end
+
+    def checksums(content)
+      content.scan(/(?<!\h)\h{64}(?!\h)/).map(&:downcase).uniq.sort
     end
 
     def each_verified_commit(repo:, path:)
