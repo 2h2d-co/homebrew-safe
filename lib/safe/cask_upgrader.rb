@@ -107,6 +107,18 @@ module Safe
     end
 
     def upgrade!(candidate)
+      with_temporary_tap(candidate) do |cask_ref, tap_name|
+        run_brew("upgrade", *verbose_args, "--cask", cask_ref, print_stdout: true)
+        verify_target_installed!(candidate)
+        retarget_receipt(candidate, from_tap: tap_name)
+      end
+    end
+
+    # Writes the candidate's cask file to a temporary tap and trusts the tap for the
+    # duration of the block. Yields the tap-qualified cask name and the tap name.
+    # Homebrew accepts only package names as arguments, so the name, not the file
+    # path, selects this file. The tap is untrusted and removed afterwards.
+    def with_temporary_tap(candidate)
       if candidate.upgrade_source_content.to_s.empty?
         raise "missing cask source content for #{candidate.item.full_name}"
       end
@@ -135,18 +147,16 @@ module Safe
 
       tap_name = temp_tap_name(tap_path)
       tap_trusted = false
-      upgrade_error = nil
+      block_error = nil
       begin
         run_brew("trust", "--tap", tap_name, print_stdout: @verbose)
         tap_trusted = true
-        run_brew("upgrade", *verbose_args, "--cask", cask_path.to_s, print_stdout: true)
-        verify_target_installed!(candidate)
-        retarget_receipt(candidate, from_tap: tap_name)
+        yield "#{tap_name}/#{cask_path.basename(".rb")}", tap_name
       rescue StandardError => e
-        upgrade_error = e
+        block_error = e
         raise
       ensure
-        untrust_temp_tap(tap_name, upgrade_error: upgrade_error) if tap_trusted
+        untrust_temp_tap(tap_name, block_error: block_error) if tap_trusted
       end
     ensure
       tap_lock&.close
@@ -208,11 +218,12 @@ module Safe
       "#{TEMP_TAP_USER}/#{tap_path.basename.to_s.delete_prefix("homebrew-")}"
     end
 
-    # Keeps the trust store clean without hiding the upgrade error that is already being raised.
-    def untrust_temp_tap(tap_name, upgrade_error:)
+    # Keeps the trust store clean without hiding the install or upgrade error that is
+    # already being raised.
+    def untrust_temp_tap(tap_name, block_error:)
       run_brew("untrust", "--tap", tap_name, print_stdout: @verbose)
     rescue StandardError => e
-      raise if upgrade_error.nil?
+      raise if block_error.nil?
 
       warn "Could not untrust temporary tap #{tap_name}: #{e.message}"
     end

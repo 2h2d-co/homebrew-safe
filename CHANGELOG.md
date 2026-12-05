@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Upgrade casks again in `brew safe-upgrade` on Homebrew 7.0.14 and later. Homebrew accepts only
+  package names as arguments since then, so every cask upgrade failed with "Invalid cask name."
+  The command now selects the cask file in its temporary tap by the tap-qualified name, such as
+  `2h2d-co/safe-temp-<id>/ngrok`.
+
 ## [0.3.0] - 2026-11-10
 
 ### Changed

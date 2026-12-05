@@ -20,6 +20,7 @@ class CaskUpgraderTest < Minitest::Test
 
   class FakeRunner
     attr_reader :calls, :observed_cask_content
+    attr_writer :tap_directory
 
     def initialize(fail_on: nil)
       @calls = []
@@ -33,8 +34,14 @@ class CaskUpgraderTest < Minitest::Test
       raise "Upgrade output must remain visible" if command == "upgrade" && !print_stdout
 
       @calls << [env, executable, *args]
-      @observed_cask_content = Pathname(args.last).read if command == "upgrade"
+      @observed_cask_content = cask_file(args.last).read if command == "upgrade"
       raise "#{command} failed" if command == @fail_on
+    end
+
+    # Finds the file Homebrew loads for a tap-qualified cask name.
+    def cask_file(cask_ref)
+      user, repository, token = cask_ref.split("/")
+      Pathname(Dir.glob(File.join(@tap_directory.to_s, user, "homebrew-#{repository}", "Casks", "**", "#{token}.rb")).fetch(0))
     end
 
     def commands
@@ -62,6 +69,7 @@ class CaskUpgraderTest < Minitest::Test
   end
 
   def upgrader(runner, dir, installed: "3.39.10", verbose: false, receipt_updater: recording_receipt_updater(runner))
+    runner.tap_directory = dir if runner.respond_to?(:tap_directory=)
     Safe::CaskUpgrader.new(
       runner: runner,
       brew_file: "/opt/homebrew/bin/brew",
@@ -126,6 +134,7 @@ class CaskUpgraderTest < Minitest::Test
     cases.each do |message, (tap, commit_sha)|
       Dir.mktmpdir do |dir|
         runner = FakeRunner.new
+        runner.tap_directory = dir
         item_candidate = candidate
         item_candidate.item = Item.new("ngrok", tap)
         item_candidate.upgrade_commit_sha = commit_sha
@@ -159,7 +168,8 @@ class CaskUpgraderTest < Minitest::Test
       env, brew_file, *upgrade_args = runner.calls[1]
       assert_equal "/opt/homebrew/bin/brew", brew_file
       assert_equal %w[upgrade --cask], upgrade_args.first(2)
-      assert_match %r{/2h2d-co/homebrew-safe-temp-[^/]+/Casks/n/ngrok\.rb\z}, upgrade_args.last
+      # Homebrew rejects file paths as package arguments, so the tap-qualified name selects the file.
+      assert_match %r{\A2h2d-co/safe-temp-[^/]+/ngrok\z}, upgrade_args.last
       assert_equal "1", env.fetch("HOMEBREW_NO_AUTO_UPDATE")
       assert_equal "1", env.fetch("HOMEBREW_NO_ASK")
       refute env.key?("HOMEBREW_NO_REQUIRE_TAP_TRUST")
@@ -173,10 +183,11 @@ class CaskUpgraderTest < Minitest::Test
       upgrader(runner, dir).upgrade!(candidate)
 
       trust, upgrade, _receipt, untrust = runner.commands
-      tap_directory = upgrade.last[%r{/2h2d-co/homebrew-(safe-temp-[^/]+)/}, 1]
-      assert_equal ["trust", "--tap", "2h2d-co/#{tap_directory}"], trust
+      tap_name = upgrade.last.delete_suffix("/ngrok")
+      assert_match %r{\A2h2d-co/safe-temp-[^/]+\z}, tap_name
+      assert_equal ["trust", "--tap", tap_name], trust
       assert_equal "upgrade", upgrade.first
-      assert_equal ["untrust", "--tap", "2h2d-co/#{tap_directory}"], untrust
+      assert_equal ["untrust", "--tap", tap_name], untrust
     end
   end
 
@@ -307,7 +318,7 @@ class CaskUpgraderTest < Minitest::Test
 
       upgrade = runner.commands.find { |args| args.first == "upgrade" }
       assert_equal ["upgrade", "--verbose", "--cask"], upgrade.first(3)
-      assert_match %r{/Casks/n/ngrok\.rb\z}, upgrade.last
+      assert_match %r{\A2h2d-co/safe-temp-[^/]+/ngrok\z}, upgrade.last
     end
   end
 
