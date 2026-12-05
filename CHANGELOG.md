@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Install casks with `brew safe-install`, at the newest version that passes the release-age gate,
+  with their gated dependencies. Name them like formulae; `--cask` and `--formula` select the type
+  when a formula and a cask share a name. A cask that Homebrew has disabled is refused before
+  anything is installed, and all commands skip disabled casks, so the dependencies of a cask
+  Homebrew would refuse are not installed.
+
 ### Fixed
 
 - Upgrade casks again in `brew safe-upgrade` on Homebrew 7.0.14 and later. Homebrew accepts only

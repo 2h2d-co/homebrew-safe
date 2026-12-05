@@ -35,23 +35,28 @@ upgrader = Safe::CaskUpgrader.new(runner: SystemCommand, brew_file: HOMEBREW_BRE
 
 cask_ref = nil
 tap_name = nil
-output = nil
+outputs = {}
 upgrader.with_temporary_tap(candidate) do |ref, name|
   cask_ref = ref
   tap_name = name
-  result = SystemCommand.run!(
-    HOMEBREW_BREW_FILE,
-    args: ["install", "--cask", "--dry-run", ref],
-    env: Safe::CaskUpgrader::BREW_ENV,
-    print_stdout: false,
-    print_stderr: false,
-  )
-  output = result.stdout + result.stderr
+  # The installer adds --as-dependency for casks the dependency plan installs.
+  [[], ["--as-dependency"]].each do |extra_args|
+    result = SystemCommand.run!(
+      HOMEBREW_BREW_FILE,
+      args: ["install", *extra_args, "--cask", "--dry-run", ref],
+      env: Safe::CaskUpgrader::BREW_ENV,
+      print_stdout: false,
+      print_stderr: false,
+    )
+    outputs[extra_args] = result.stdout + result.stderr
+  end
 end
 
 raise "Unexpected cask name #{cask_ref}" unless cask_ref == "#{tap_name}/brew-safe-probe"
-unless output.include?("Would install 1 cask") && output.include?(cask_ref)
-  raise "Homebrew did not load #{cask_ref} from the temporary tap:\n#{output}"
+outputs.each do |extra_args, output|
+  next if output.include?("Would install 1 cask") && output.include?(cask_ref)
+
+  raise "Homebrew did not load #{cask_ref} from the temporary tap with #{extra_args.inspect}:\n#{output}"
 end
 raise "Left #{tap_name} trusted" if Safe::CaskUpgrader.send(:trusted_taps).include?(tap_name)
 

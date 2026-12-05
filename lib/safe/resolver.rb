@@ -193,7 +193,7 @@ module Safe
       results = []
       seen = Set.new
       history = Safe::CaskHistory.new
-      selected = mode == :upgrade ? outdated_casks(casks) : casks
+      selected = (mode == :upgrade ? outdated_casks(casks) : casks).reject { |c| disabled_cask?(c) }
 
       selected.each do |c|
         if history.rate_limited?
@@ -272,6 +272,15 @@ module Safe
       end
 
       results
+    end
+
+    # Homebrew refuses to install or upgrade a disabled cask, so planning it, or the
+    # dependencies of a cask that needs it, would install packages for nothing.
+    def disabled_cask?(cask)
+      return false unless cask.disabled?
+
+      Homebrew.opoo "#{cask.full_name} has been disabled in Homebrew, skipping"
+      true
     end
 
     def outdated_casks(casks)

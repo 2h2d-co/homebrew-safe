@@ -32,9 +32,9 @@ Homebrew requires non-official tap commands to be trusted before loading them fr
 
 ### `brew safe-install`
 
-Install uninstalled Homebrew/core formulae at the newest versions that pass the
-release date safety gate. If the current formula is too new, `safe-install`
-selects a historical formula and bottle.
+Install uninstalled Homebrew/core formulae and casks at the newest versions that
+pass the release date safety gate. If the current formula or cask is too new,
+`safe-install` selects a historical formula and bottle or a historical cask file.
 
 ```sh
 # Preview the selected safe versions
@@ -42,12 +42,17 @@ brew safe-install --dry-run --before=2026-08-01 mise usage
 
 # Install the selected versions
 brew safe-install --before=2026-08-01 mise usage
+
+# Install a cask; --cask is needed only when a formula has the same name
+brew safe-install --cask font-jetbrains-mono
 ```
 
-All named formulae must be uninstalled. Before installing anything, `safe-install`
-checks each selected bottle's runtime dependencies and adds the missing or outdated
-ones to the plan, as [`safe-upgrade`](#brew-safe-upgrade) describes. Homebrew never
-resolves a dependency to an ungated version.
+All named formulae and casks must be uninstalled. Before installing anything,
+`safe-install` checks each selected bottle's runtime dependencies and each cask's
+`depends_on formula:` and `depends_on cask:` dependencies, and adds the missing or
+outdated ones to the plan, as [`safe-upgrade`](#brew-safe-upgrade) describes.
+Homebrew never resolves a dependency to an ungated version. Formulae are installed
+before casks.
 
 ### `brew safe-outdated`
 
@@ -111,6 +116,13 @@ During an upgrade, safe dependency targets are installed first. New dependencies
 installed with `brew install --as-dependency`, so `brew autoremove` can remove them
 once nothing needs them. `safe-upgrade` checks the requirements again before each
 install, so Homebrew cannot resolve a dependency to an unsafe newer version.
+
+A cask's `depends_on formula:` and `depends_on cask:` dependencies get the same
+treatment. Homebrew accepts any installed version of them, so any passing version
+satisfies the cask. Without one, the cask is blocked by dependencies. The cask file is
+parsed, not evaluated, to read them. Homebrew still installs a missing unpacking tool
+that a download needs, such as `unar` for RAR archives, at its current version,
+because the download's format is known only after the download.
 
 ```sh
 # Upgrade safe packages
@@ -194,17 +206,22 @@ as a proxy for release age. It is not the upstream vendor's actual release date.
 Unsigned commits are skipped. When the version bump itself is unsigned, the date
 comes from a later verified commit, so the reported date is later than the bump.
 
-If the newest cask version is too new, `safe-outdated` and `safe-upgrade` can
-walk recent cask history and select the latest safe intermediate version. Cask
-upgrades are installed from the verified historical cask file through a temporary
-Homebrew tap so Homebrew still verifies the cask checksum. The command trusts that
-tap with `brew trust` for the upgrade and untrusts it afterwards. If an upgrade is
+If the newest cask version is too new, `safe-outdated`, `safe-upgrade`, and
+`safe-install` can walk recent cask history and select the latest safe intermediate
+version. The cask file installed for a version is the newest verified one whose
+checksums match the file that first carried the version, so later fixes to the file
+are picked up but the downloaded artifact is the one that aged. Casks are installed
+and upgraded from that verified cask file through a temporary Homebrew tap, so
+Homebrew still verifies the cask checksum. Homebrew accepts only package names as
+arguments, so the command passes the tap-qualified name, such as
+`2h2d-co/safe-temp-<id>/ngrok`. The command trusts that tap with `brew trust` for
+the install or upgrade and untrusts it afterwards. If an install or upgrade is
 interrupted, the next `safe-outdated`, `safe-upgrade`, or `safe-install` run removes
 the leftover tap and its trust entry. Homebrew allows
 `no_autobump!` only in official taps, so the command removes that call from the
 temporary copy. It only affects Homebrew's automatic version bumps.
 
-After a verified upgrade, the command rewrites the cask's install receipt so it
+After a verified install or upgrade, the command rewrites the cask's install receipt so it
 names the cask's real tap instead of the temporary one. The receipt also records
 the cask file's path in that tap and the commit it came from as `tap_git_head`.
 The command changes only a receipt that still names its temporary tap and the

@@ -10,6 +10,7 @@ require_relative "../lib/safe/resolver"
 require_relative "../lib/safe/date_filter"
 require_relative "../lib/safe/auto_update"
 require_relative "../lib/safe/candidate_details"
+require_relative "../lib/safe/help"
 require_relative "../lib/safe/cask_upgrader"
 require_relative "../lib/safe/homebrew_core_formula_upgrader"
 
@@ -18,7 +19,7 @@ module Homebrew
     class SafeInstall < AbstractCommand
       cmd_args do
         description <<~EOS
-          Install formulae at the newest versions that pass the release date
+          Install formulae and casks at the newest versions that pass the release date
           safety gate. Versions released too recently are skipped.
 
           The command also installs missing runtime dependencies and upgrades
@@ -27,12 +28,21 @@ module Homebrew
           `brew autoremove` can remove them once nothing needs them. A dependency
           without a passing version that meets the requirement makes the command use
           an older passing version or skip the formula.
+
+          #{Safe::Help::CASK_DEPENDENCIES}
+
+          #{Safe::Help::DATES}
         EOS
         flag   "--before=",
                description: "Cutoff: only install versions older than this (e.g. 7d, 30d, 2026-01-01)."
+        switch "--formula", "--formulae",
+               description: "Treat all named arguments as formulae."
+        switch "--cask", "--casks",
+               description: "Treat all named arguments as casks."
         switch "-n", "--dry-run",
                description: "Show what would be installed without installing."
-        named_args [:formula], min: 1
+        conflicts "--formula", "--cask"
+        named_args [:formula, :cask], min: 1
       end
 
       def run
@@ -42,14 +52,16 @@ module Homebrew
         config = Safe::Config.new
         validate_cutoff!(config)
 
-        formulae = args.named.to_resolved_formulae
-        installed = formulae.select(&:any_version_installed?)
+        formulae, casks = named_formulae_and_casks
+        installed = formulae.select(&:any_version_installed?) + casks.select(&:installed?)
         unless installed.empty?
           names = installed.map(&:full_name).join(", ")
-          odie "Already installed: #{names}. Use `brew safe-upgrade` for installed formulae."
+          odie "Already installed: #{names}. Use `brew safe-upgrade` for installed formulae and casks."
         end
+        disabled = casks.select(&:disabled?)
+        odie "Disabled in Homebrew: #{disabled.map(&:full_name).join(", ")}." unless disabled.empty?
 
-        candidates = Safe::Resolver.new(args: args, config: config).resolve_install(formulae, [])
+        candidates = Safe::Resolver.new(args: args, config: config).resolve_install(formulae, casks)
         safe = candidates.select(&:safe)
         blocked = candidates.select(&:blocked_dependencies)
         too_new = candidates.reject do |candidate|
@@ -70,23 +82,38 @@ module Homebrew
           return
         end
 
-        upgrader = Safe::HomebrewCoreFormulaUpgrader.new(runner: SystemCommand, brew_file: HOMEBREW_BREW_FILE)
-        result = upgrader.install_or_upgrade_all(safe)
+        safe_formulae, safe_casks = safe.partition { |candidate| candidate.type == :formula }
+        # Formulae first, so casks find their formula dependencies installed.
+        formula_upgrader = Safe::HomebrewCoreFormulaUpgrader.new(runner: SystemCommand, brew_file: HOMEBREW_BREW_FILE)
+        formula_result = formula_upgrader.install_or_upgrade_all(safe_formulae)
+        cask_upgrader = Safe::CaskUpgrader.new(runner: SystemCommand, brew_file: HOMEBREW_BREW_FILE)
+        cask_result = cask_upgrader.install_or_upgrade_all(safe_casks)
+        done = formula_result.upgraded + cask_result.upgraded
+        failures = formula_result.failures + cask_result.failures
 
         puts
         ohai "Summary"
-        puts "Installed: #{result.upgraded.count { |candidate| candidate.installed_version.nil? }}"
-        upgraded_dependencies = result.upgraded.count(&:installed_version)
+        puts "Installed: #{done.count { |candidate| candidate.installed_version.nil? }}"
+        upgraded_dependencies = done.count(&:installed_version)
         puts "Upgraded dependencies: #{upgraded_dependencies}" if upgraded_dependencies.positive?
-        print_failures(result.failures)
+        print_failures(failures)
         print_skipped(blocked, too_new, unknown, no_cutoff)
 
-        raise result.failures.first.error if result.failures.any?
+        raise failures.first.error if failures.any?
       rescue Safe::Config::ConfigError => e
         odie e.message
       end
 
       private
+
+      # Without --formula or --cask, a name that is both a formula and a cask is a formula,
+      # as in `brew install`.
+      def named_formulae_and_casks
+        return [[], args.named.to_casks] if args.cask?
+        return [args.named.to_resolved_formulae, []] if args.formula?
+
+        args.named.to_resolved_formulae_to_casks
+      end
 
       def validate_cutoff!(config)
         before_value = args.before || config.global_before
