@@ -11,7 +11,7 @@ concurrency:
 jobs:
   check:
     name: Check commands
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,6 +22,8 @@ jobs:
           version: "2026.12.1"
           install_args: --locked
           cache: false
+      - name: Put Homebrew on PATH
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
       - name: Update Homebrew
         run: brew update
       - name: Run project checks

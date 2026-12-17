@@ -9,7 +9,7 @@ concurrency:
 jobs:
   validate:
     name: Validate release
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -36,6 +36,8 @@ jobs:
             echo "release tag $GITHUB_REF_NAME does not point to workflow commit $GITHUB_SHA" >&2
             exit 1
           fi
+      - name: Put Homebrew on PATH
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
       - name: Update Homebrew
         run: brew update
       - name: Run project checks
@@ -44,7 +46,7 @@ jobs:
   release:
     name: Build and publish archive
     needs: validate
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: github-release
     permissions:
